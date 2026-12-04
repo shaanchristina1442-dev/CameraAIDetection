@@ -67,4 +67,6 @@ class TriggerWorker(threading.Thread):
             self.out_queue.put(END_OF_STREAM)
 
     def stats(self) -> dict:
-        return {"events": self.events_found}
+        return {"events": self.events_found,
+                "zones": self.stream.zones.count,
+                "people_outside_zones": self.stream.skipped_outside_zone}

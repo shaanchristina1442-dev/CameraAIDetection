@@ -8,6 +8,7 @@ Prototype retail store monitoring system that watches for security events in vid
 pipeline/
   config.py          # thresholds, paths, Claude model; loads .env
   trigger.py         # motion + YOLO + tracking; StreamingTrigger is fed frames
+  zones.py           # which parts of a camera's view to watch, or ignore
   judge.py           # sends event frames to Claude, returns a classification
   framebuffer.py     # rolling buffer of recent frames, so events can reach back
   dedup.py           # decides what is worth judging; the alert-fatigue defence
@@ -22,6 +23,8 @@ pipeline/
 dashboard/
   app.py             # Flask app serving the event log + review actions
   auth.py            # sign-in, sessions, CSRF, rate limiting
+  templates/
+    zones.html       # draw detection zones on a camera snapshot
   templates/
     index.html       # event feed UI (auto-refreshes every 5s)
 
@@ -131,6 +134,20 @@ paces capture to the source's frame rate and keeps running; without it a file
 is scanned as fast as it decodes, applying backpressure rather than dropping
 frames, because dropping from a file means scanning something other than the
 footage.
+
+## Detection zones
+
+Most false alerts come from movement in places that do not matter: a doorway
+onto the street, a ceiling fan, a television. Draw a zone at `/zones` and the
+trigger only watches inside it — which stops the event being created at all,
+so it cuts cost as well as noise.
+
+Measured on the sample CCTV clip, one zone around the seating area took it
+from 6 events to 3, and from 1 alert to 0.
+
+A camera with no zones watches the whole frame, deliberately: a zone nobody
+drew must never silently hide an incident. The same cuts both ways, so draw
+them around what you need watched rather than what is convenient.
 
 ## How it works
 

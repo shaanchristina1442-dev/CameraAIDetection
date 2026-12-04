@@ -1,0 +1,226 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="csrf-token" content="{{ csrf_token }}">
+<title>Detection zones · Store Monitor</title>
+<style>
+  :root {
+    --bg:#f6f7f9; --card:#fff; --sunk:#eef0f4; --text:#1d2330; --muted:#677085;
+    --border:#e2e5ea; --accent:#2563eb; --alert:#c2410c; --alert-bg:#fff4ed;
+    --ok:#15803d; --ok-bg:#e9f7ee;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg:#12151b; --card:#1b1f27; --sunk:#171b22; --text:#e6e8ec; --muted:#9aa3b2;
+      --border:#2c323d; --accent:#60a5fa; --alert:#fb923c; --alert-bg:#2a1d14;
+      --ok:#4ade80; --ok-bg:#14271b; color-scheme: dark;
+    }
+  }
+  * { box-sizing: border-box; }
+  body { margin:0; font:15px/1.55 system-ui,sans-serif; background:var(--bg); color:var(--text); }
+  header { padding:16px; border-bottom:1px solid var(--border); background:var(--card);
+           display:flex; gap:12px; align-items:center; justify-content:space-between; flex-wrap:wrap; }
+  h1 { font-size:18px; margin:0; }
+  .note { color:var(--muted); font-size:13px; }
+  a, button, select { font:inherit; }
+  a { color:var(--accent); }
+  main { max-width:1000px; margin:0 auto; padding:16px; display:grid; gap:16px; }
+  .panel { background:var(--card); border:1px solid var(--border); border-radius:10px; padding:14px; }
+  .row { display:flex; gap:10px; align-items:center; flex-wrap:wrap; }
+  button, select, input[type=text] { border:1px solid var(--border); background:var(--sunk);
+    color:var(--text); padding:6px 11px; border-radius:7px; cursor:pointer; }
+  button.primary { background:var(--accent); color:#fff; border-color:transparent; }
+  button:disabled { opacity:.5; cursor:default; }
+  input[type=text] { cursor:text; min-width:160px; }
+  #stage { position:relative; display:inline-block; max-width:100%; line-height:0; }
+  #shot { max-width:100%; height:auto; border-radius:8px; display:block; }
+  #draw { position:absolute; inset:0; width:100%; height:100%; cursor:crosshair; }
+  .hint { color:var(--muted); font-size:13px; }
+  table { width:100%; border-collapse:collapse; font-size:14px; }
+  th { text-align:left; font-size:11px; text-transform:uppercase; letter-spacing:.06em;
+       color:var(--muted); padding:0 8px 6px 0; font-weight:600; }
+  td { padding:7px 8px 7px 0; border-top:1px solid var(--border); }
+  .tag { font-size:11px; padding:2px 8px; border-radius:99px; }
+  .tag.include { background:var(--ok-bg); color:var(--ok); }
+  .tag.exclude { background:var(--alert-bg); color:var(--alert); }
+  .empty { color:var(--muted); padding:14px 0; }
+  .warn { background:var(--alert-bg); color:var(--alert); border-radius:8px; padding:10px 12px;
+          font-size:13.5px; }
+</style>
+</head>
+<body>
+<header>
+  <div>
+    <h1>Detection zones</h1>
+    <div class="note">Choose what each camera watches. A camera with no zones watches everything.</div>
+  </div>
+  <div class="row"><a href="/">&larr; Back to events</a></div>
+</header>
+
+<main>
+  <div class="panel row">
+    <label for="cam">Camera</label>
+    <select id="cam"></select>
+    <span class="hint" id="camhint"></span>
+  </div>
+
+  <div class="panel">
+    <div class="row" style="margin-bottom:10px">
+      <input type="text" id="zname" placeholder="Zone name, e.g. till area">
+      <select id="zkind">
+        <option value="include">Include — only watch inside this</option>
+        <option value="exclude">Exclude — ignore what happens inside this</option>
+      </select>
+      <button id="undo">Undo point</button>
+      <button id="clear">Clear</button>
+      <button id="save" class="primary" disabled>Save zone</button>
+    </div>
+    <div id="stage">
+      <img id="shot" alt="Camera snapshot to draw zones on">
+      <canvas id="draw"></canvas>
+    </div>
+    <p class="hint" id="hint">Click to place corners. Three or more makes a zone.</p>
+    <div class="warn" style="margin-top:4px">
+      A zone can hide a real incident as easily as a false alarm. Draw them around
+      what you need watched, not around what is convenient.
+    </div>
+  </div>
+
+  <div class="panel">
+    <h2 style="font-size:14px;margin:0 0 10px">Zones on this camera</h2>
+    <div id="list"></div>
+  </div>
+</main>
+
+<script>
+const CSRF = document.querySelector('meta[name="csrf-token"]').content;
+const img = document.getElementById('shot');
+const cv = document.getElementById('draw');
+const ctx = cv.getContext('2d');
+let points = [], zones = [], camera = null;
+
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c =>
+  ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+
+function sizeCanvas() {
+  cv.width = img.clientWidth || 1;
+  cv.height = img.clientHeight || 1;
+  redraw();
+}
+
+function poly(pts, stroke, fill) {
+  if (!pts.length) return;
+  ctx.beginPath();
+  pts.forEach(([x, y], i) => {
+    const px = x * cv.width, py = y * cv.height;
+    i ? ctx.lineTo(px, py) : ctx.moveTo(px, py);
+  });
+  if (pts.length > 2) ctx.closePath();
+  if (fill) { ctx.fillStyle = fill; ctx.fill(); }
+  ctx.strokeStyle = stroke; ctx.lineWidth = 2; ctx.stroke();
+}
+
+function redraw() {
+  ctx.clearRect(0, 0, cv.width, cv.height);
+  zones.filter(z => z.enabled).forEach(z =>
+    poly(z.polygon,
+         z.kind === 'include' ? 'rgba(21,128,61,.9)' : 'rgba(194,65,12,.9)',
+         z.kind === 'include' ? 'rgba(21,128,61,.18)' : 'rgba(194,65,12,.18)'));
+  poly(points, 'rgba(37,99,235,.95)', 'rgba(37,99,235,.18)');
+  ctx.fillStyle = 'rgba(37,99,235,.95)';
+  points.forEach(([x, y]) => {
+    ctx.beginPath(); ctx.arc(x * cv.width, y * cv.height, 4, 0, 7); ctx.fill();
+  });
+  document.getElementById('save').disabled = points.length < 3;
+  document.getElementById('hint').textContent = points.length < 3
+    ? `Click to place corners. ${points.length} placed, ${3 - points.length} more needed.`
+    : `${points.length} corners. Name it and save, or keep clicking.`;
+}
+
+cv.addEventListener('click', e => {
+  const r = cv.getBoundingClientRect();
+  points.push([(e.clientX - r.left) / r.width, (e.clientY - r.top) / r.height]);
+  redraw();
+});
+document.getElementById('undo').onclick = () => { points.pop(); redraw(); };
+document.getElementById('clear').onclick = () => { points = []; redraw(); };
+
+async function loadZones() {
+  zones = await (await fetch(`/api/cameras/${encodeURIComponent(camera)}/zones`)).json();
+  const el = document.getElementById('list');
+  if (!zones.length) {
+    el.innerHTML = '<div class="empty">No zones. This camera watches the whole frame.</div>';
+  } else {
+    el.innerHTML = `<table><tr><th>Name</th><th>Kind</th><th>Corners</th><th>State</th><th></th></tr>` +
+      zones.map(z => `<tr>
+        <td>${esc(z.name)}</td>
+        <td><span class="tag ${z.kind}">${z.kind}</span></td>
+        <td>${z.polygon.length}</td>
+        <td>${z.enabled ? 'active' : 'off'}</td>
+        <td style="text-align:right">
+          <button onclick="toggleZone('${z.id}',${!z.enabled})">${z.enabled ? 'Turn off' : 'Turn on'}</button>
+          <button onclick="removeZone('${z.id}')">Delete</button>
+        </td></tr>`).join('') + '</table>';
+  }
+  redraw();
+}
+
+async function save() {
+  const name = document.getElementById('zname').value.trim() || 'zone';
+  const kind = document.getElementById('zkind').value;
+  const r = await fetch(`/api/cameras/${encodeURIComponent(camera)}/zones`, {
+    method: 'POST',
+    headers: {'Content-Type': 'application/json', 'X-CSRF-Token': CSRF},
+    body: JSON.stringify({name, kind, polygon: points}),
+  });
+  if (r.status === 401) { location.href = '/login'; return; }
+  if (!r.ok) { alert('Could not save: ' + (await r.text())); return; }
+  points = [];
+  document.getElementById('zname').value = '';
+  loadZones();
+}
+document.getElementById('save').onclick = save;
+
+async function removeZone(id) {
+  await fetch(`/api/zones/${id}`, {method: 'DELETE', headers: {'X-CSRF-Token': CSRF}});
+  loadZones();
+}
+async function toggleZone(id, enabled) {
+  await fetch(`/api/zones/${id}`, {
+    method: 'PATCH',
+    headers: {'Content-Type': 'application/json', 'X-CSRF-Token': CSRF},
+    body: JSON.stringify({enabled}),
+  });
+  loadZones();
+}
+
+async function pickCamera(id) {
+  camera = id;
+  img.src = `/api/cameras/${encodeURIComponent(id)}/snapshot?t=${Date.now()}`;
+  img.onerror = () => {
+    document.getElementById('camhint').textContent =
+      'No snapshot available — the source file could not be opened.';
+  };
+  img.onload = () => { document.getElementById('camhint').textContent = ''; sizeCanvas(); };
+  loadZones();
+}
+
+(async function start() {
+  const cams = await (await fetch('/api/cameras')).json();
+  const sel = document.getElementById('cam');
+  if (!cams.length) {
+    sel.innerHTML = '<option>No cameras yet</option>';
+    document.getElementById('camhint').textContent = 'Run the pipeline on a clip first.';
+    return;
+  }
+  sel.innerHTML = cams.map(c =>
+    `<option value="${esc(c.id)}">${esc(c.name || c.id)} (${c.zones} zone${c.zones === 1 ? '' : 's'})</option>`).join('');
+  sel.onchange = () => { points = []; pickCamera(sel.value); };
+  pickCamera(cams[0].id);
+})();
+window.addEventListener('resize', sizeCanvas);
+</script>
+</body>
+</html>

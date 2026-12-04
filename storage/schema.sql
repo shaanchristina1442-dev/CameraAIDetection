@@ -103,3 +103,25 @@ CREATE TABLE IF NOT EXISTS audit_log (
 CREATE INDEX IF NOT EXISTS idx_audit_at     ON audit_log (at DESC);
 CREATE INDEX IF NOT EXISTS idx_audit_actor  ON audit_log (actor, at DESC);
 CREATE INDEX IF NOT EXISTS idx_audit_action ON audit_log (action, at DESC);
+
+-- Task Q. A region of a camera's view that the trigger should watch, or
+-- ignore. Most false alerts come from movement in places that do not matter:
+-- a doorway onto the street, a ceiling fan, a TV, the pavement outside. A
+-- zone is the cheapest way to say "watch this shelf, not that".
+--
+-- Points are stored normalised (0-1) rather than in pixels, so a zone keeps
+-- its meaning if the camera's resolution changes or the footage is rescaled.
+CREATE TABLE IF NOT EXISTS zones (
+    id          TEXT PRIMARY KEY,
+    camera_id   TEXT NOT NULL REFERENCES cameras(id) ON DELETE CASCADE,
+    name        TEXT NOT NULL,
+    -- 'include': only what happens inside counts. 'exclude': what happens
+    -- inside is ignored, and wins over any include.
+    kind        TEXT NOT NULL DEFAULT 'include' CHECK (kind IN ('include', 'exclude')),
+    -- JSON array of [x, y] pairs, each 0-1, at least 3 points
+    polygon     TEXT NOT NULL,
+    enabled     INTEGER NOT NULL DEFAULT 1,
+    created_at  TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_zones_camera ON zones (camera_id, enabled);
