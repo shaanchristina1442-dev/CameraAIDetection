@@ -5,3 +5,5 @@ python-dotenv>=1.0.0
 moviepy>=1.0.3
 watchdog>=4.0.0
 ultralytics>=8.3.0
+# production WSGI server; pure python, so it works the same on mac and linux
+waitress>=3.0.0

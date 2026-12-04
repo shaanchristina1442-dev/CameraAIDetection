@@ -193,10 +193,36 @@ DETECTION_CATEGORIES = {
 ALERT_CONFIDENCE_FLOOR = 0.5
  
  
+# --- Dashboard: access and retention ---
+
+# How long a sign-in lasts before it has to be repeated.
+SESSION_HOURS = float(os.environ.get("SESSION_HOURS", 12))
+
+# Failed sign-ins allowed from one address+account pair inside the window,
+# then a lockout. Stops password guessing without locking a real user out for
+# long after a typo.
+LOGIN_MAX_ATTEMPTS = int(os.environ.get("LOGIN_MAX_ATTEMPTS", 8))
+LOGIN_WINDOW_SECONDS = float(os.environ.get("LOGIN_WINDOW_SECONDS", 300))
+LOGIN_LOCKOUT_SECONDS = float(os.environ.get("LOGIN_LOCKOUT_SECONDS", 300))
+
+# Set this once the dashboard is served over TLS: it marks the session cookie
+# Secure and sends HSTS. Leave it off for localhost, where a Secure cookie
+# would simply never be sent back.
+REQUIRE_HTTPS = os.environ.get("REQUIRE_HTTPS", "").lower() in ("1", "true", "yes")
+
+# Task T. How long events and their frames are kept. A written retention
+# policy that nothing enforces is an intention; scripts/purge_expired.py makes
+# it real. Events a reviewer confirmed are kept regardless - someone acted on
+# those. Pick the number to suit your obligations, not this default.
+RETENTION_DAYS = float(os.environ.get("RETENTION_DAYS", 30))
+
+
 # --- Storage ---
 EVENTS_DIR = os.path.join(PROJECT_ROOT, "events")
 CLIPS_DIR = os.path.join(EVENTS_DIR, "clips")
 EVENTS_LOG = os.path.join(EVENTS_DIR, "events.jsonl")
+# signing key for session cookies; created on first run, never committed
+SECRET_KEY_FILE = os.path.join(EVENTS_DIR, "secret_key")
 
 # Drop store footage here while pipeline.watcher is running
 FOOTAGE_DIR = os.path.join(PROJECT_ROOT, "footage")

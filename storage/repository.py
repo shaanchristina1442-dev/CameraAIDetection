@@ -232,3 +232,159 @@ def stats() -> dict:
     return {"events": row["events"] or 0, "alerts": row["alerts"] or 0,
             "notable": row["notable"] or 0, "judge_errors": row["errors"] or 0,
             "reviewed": reviewed["n"] or 0}
+
+
+# ------------------------------------------------------------------ users
+#
+# Task R. There is no sign-up route and there never should be: accounts are
+# created with scripts/create_user.py by someone with shell access. A
+# surveillance tool anyone can register for is not access control.
+
+import uuid as _uuid
+
+from werkzeug.security import check_password_hash, generate_password_hash
+
+ROLES = ("owner", "reviewer")
+
+
+def create_user(email: str, password: str, name: str = None,
+                role: str = "reviewer") -> str:
+    if role not in ROLES:
+        raise ValueError(f"role must be one of {ROLES}")
+    if not email or "@" not in email:
+        raise ValueError("a real email address is required")
+    if not password or len(password) < 12:
+        # long rather than fiddly: a passphrase beats forced punctuation
+        raise ValueError("password must be at least 12 characters")
+    user_id = _uuid.uuid4().hex[:16]
+    with db.session() as conn:
+        conn.execute(
+            "INSERT INTO users (id, email, name, password_hash, role, created_at) "
+            "VALUES (?,?,?,?,?,?)",
+            (user_id, email.strip(), name, generate_password_hash(password),
+             role, _now()))
+    return user_id
+
+
+def get_user(user_id: str) -> dict | None:
+    with db.session() as conn:
+        row = conn.execute("SELECT * FROM users WHERE id = ?", (user_id,)).fetchone()
+    return dict(row) if row else None
+
+
+def get_user_by_email(email: str) -> dict | None:
+    with db.session() as conn:
+        row = conn.execute("SELECT * FROM users WHERE email = ?",
+                           ((email or "").strip(),)).fetchone()
+    return dict(row) if row else None
+
+
+def verify_login(email: str, password: str) -> dict | None:
+    """
+    Returns the user on success, None otherwise. Always runs a hash check,
+    even for an unknown address, so the response time does not reveal which
+    addresses have accounts.
+    """
+    user = get_user_by_email(email)
+    stored = user["password_hash"] if user else (
+        "scrypt:32768:8:1$unused$" + "0" * 128)
+    ok = check_password_hash(stored, password or "")
+    if user and ok and user["active"]:
+        return user
+    return None
+
+
+def touch_login(user_id: str) -> None:
+    with db.session() as conn:
+        conn.execute("UPDATE users SET last_login_at = ? WHERE id = ?", (_now(), user_id))
+
+
+def set_password(user_id: str, password: str) -> None:
+    if not password or len(password) < 12:
+        raise ValueError("password must be at least 12 characters")
+    with db.session() as conn:
+        conn.execute("UPDATE users SET password_hash = ? WHERE id = ?",
+                     (generate_password_hash(password), user_id))
+
+
+def set_active(user_id: str, active: bool) -> None:
+    with db.session() as conn:
+        conn.execute("UPDATE users SET active = ? WHERE id = ?",
+                     (1 if active else 0, user_id))
+
+
+def list_users() -> list[dict]:
+    with db.session() as conn:
+        return [dict(r) for r in conn.execute(
+            "SELECT id, email, name, role, active, created_at, last_login_at "
+            "FROM users ORDER BY created_at")]
+
+
+def count_users() -> int:
+    with db.session() as conn:
+        return conn.execute("SELECT COUNT(*) AS n FROM users").fetchone()["n"]
+
+
+# -------------------------------------------------------------- audit log
+#
+# Task T. Append-only and never updated. This is what makes "a human decided"
+# checkable rather than asserted: if a confirmed alert ever leads to a
+# consequence for someone, the record of who decided, and when, has to exist
+# already rather than be reconstructed afterwards.
+
+def audit(action: str, *, actor: str = None, subject: str = None,
+          detail: str = None, ip: str = None) -> None:
+    with db.session() as conn:
+        conn.execute(
+            "INSERT INTO audit_log (at, actor, action, subject, detail, ip) "
+            "VALUES (?,?,?,?,?,?)", (_now(), actor, action, subject, detail, ip))
+
+
+def audit_entries(limit: int = 200, actor: str = None,
+                  action: str = None) -> list[dict]:
+    sql, params = "SELECT * FROM audit_log", []
+    where = []
+    if actor:
+        where.append("actor = ?"); params.append(actor)
+    if action:
+        where.append("action = ?"); params.append(action)
+    if where:
+        sql += " WHERE " + " AND ".join(where)
+    sql += " ORDER BY id DESC LIMIT ?"
+    params.append(limit)
+    with db.session() as conn:
+        return [dict(r) for r in conn.execute(sql, params)]
+
+
+# ------------------------------------------------------------- retention
+#
+# Task T. A written retention policy that nothing enforces is an intention.
+# Purging also limits what a breach exposes: footage of identifiable people
+# that no longer exists cannot leak.
+
+def events_older_than(days: float, keep_confirmed: bool = True) -> list[dict]:
+    """
+    Candidates for deletion, oldest first. Events a reviewer confirmed are
+    kept by default - those are the ones someone acted on.
+    """
+    sql = """SELECT e.event_id, e.created_at, e.video
+             FROM events e
+             WHERE e.created_at < datetime('now', 'localtime', ?)"""
+    params = [f"-{float(days)} days"]
+    if keep_confirmed:
+        sql += """ AND e.event_id NOT IN (
+                     SELECT event_id FROM reviews
+                     WHERE id IN (SELECT MAX(id) FROM reviews GROUP BY event_id)
+                       AND status = 'confirmed')"""
+    sql += " ORDER BY e.created_at"
+    with db.session() as conn:
+        return [dict(r) for r in conn.execute(sql, params)]
+
+
+def frame_paths_for(event_ids: list[str]) -> list[str]:
+    if not event_ids:
+        return []
+    marks = ",".join("?" * len(event_ids))
+    with db.session() as conn:
+        return [r["path"] for r in conn.execute(
+            f"SELECT path FROM event_frames WHERE event_id IN ({marks})", event_ids)]

@@ -3,6 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="csrf-token" content="{{ csrf_token }}">
 <title>Store Monitor</title>
 <style>
   :root {
@@ -60,6 +61,12 @@
     <button data-filter="alerts" class="active">Alerts</button>
     <button data-filter="pending">Unreviewed</button>
     <button data-filter="all">All events</button>
+    {% if current_user %}
+    <form method="post" action="{{ url_for('auth.logout') }}" style="display:inline">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+      <button type="submit" title="{{ current_user.email }}">Sign out</button>
+    </form>
+    {% endif %}
   </div>
 </header>
 <main>
@@ -132,10 +139,15 @@ async function load() {
   } catch (err) { console.error(err); }
 }
 
+const CSRF = document.querySelector('meta[name="csrf-token"]')?.content || "";
+
 async function review(id, status) {
-  await fetch(`/api/events/${encodeURIComponent(id)}/review`, {
-    method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify({status}),
+  const r = await fetch(`/api/events/${encodeURIComponent(id)}/review`, {
+    method: "POST",
+    headers: {"Content-Type": "application/json", "X-CSRF-Token": CSRF},
+    body: JSON.stringify({status}),
   });
+  if (r.status === 401) { location.href = "/login"; return; }
   load();
 }
 

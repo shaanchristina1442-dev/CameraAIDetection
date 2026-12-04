@@ -21,6 +21,7 @@ pipeline/
 
 dashboard/
   app.py             # Flask app serving the event log + review actions
+  auth.py            # sign-in, sessions, CSRF, rate limiting
   templates/
     index.html       # event feed UI (auto-refreshes every 5s)
 
@@ -36,6 +37,11 @@ storage/
 
 scripts/
   migrate_jsonl_to_sqlite.py   # one-off: old events.jsonl -> database
+  create_user.py               # make dashboard accounts (no sign-up page)
+  purge_expired.py             # apply the retention policy
+
+docs/
+  runbook.md         # accounts, serving it safely, retention, audit log
 
 events/
   store_monitor.db   # SQLite database (git-ignored)
@@ -51,6 +57,12 @@ pip install -r requirements.txt
 cp .env.example .env   # add ANTHROPIC_API_KEY
 ```
 
+The dashboard requires a sign-in. Create the first account with
+`python scripts/create_user.py you@example.com --role owner`; there is no
+sign-up page. Before exposing it beyond localhost, read
+[docs/runbook.md](docs/runbook.md) — it covers TLS, retention and the audit
+log.
+
 On Ubuntu/WSL, if `venv` fails run `sudo apt install python3.12-venv` first.
 
 ## Running
@@ -61,6 +73,7 @@ Run everything from the project root, with the venv active. Use `python -m`
 ```bash
 # 1. Check the dashboard works with fake data (no API calls)
 python sample_clips/seed_mock_events.py
+python scripts/create_user.py you@example.com --role owner   # first account
 python -m dashboard.app                     # -> http://127.0.0.1:5000
 
 # 2. Tune the trigger on your footage first - YOLO only, no Claude cost
