@@ -71,3 +71,35 @@ CREATE INDEX IF NOT EXISTS idx_events_camera_created ON events (camera_id, creat
 CREATE INDEX IF NOT EXISTS idx_events_alert_created  ON events (alert, created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_events_created        ON events (created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_reviews_event         ON reviews (event_id, id DESC);
+
+-- Task R. No sign-up route: accounts are made with scripts/create_user.py.
+-- A surveillance tool that anyone can register for is not access control.
+CREATE TABLE IF NOT EXISTS users (
+    id            TEXT PRIMARY KEY,
+    email         TEXT NOT NULL UNIQUE COLLATE NOCASE,
+    name          TEXT,
+    password_hash TEXT NOT NULL,
+    -- 'owner' may manage users; 'reviewer' may only review events
+    role          TEXT NOT NULL DEFAULT 'reviewer' CHECK (role IN ('owner', 'reviewer')),
+    active        INTEGER NOT NULL DEFAULT 1,
+    created_at    TEXT NOT NULL,
+    last_login_at TEXT
+);
+
+-- Task T. Append-only, and deliberately wider than reviews: it records sign-ins,
+-- failures and retention purges as well as decisions. If a confirmed alert ever
+-- leads to a consequence for a person, the question "who decided, and when" has
+-- to have an answer that was not written after the fact.
+CREATE TABLE IF NOT EXISTS audit_log (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    at         TEXT NOT NULL,
+    actor      TEXT,              -- user id, or null for the system
+    action     TEXT NOT NULL,     -- login, login_failed, logout, review, purge, ...
+    subject    TEXT,              -- event id, user id, whatever the action acted on
+    detail     TEXT,
+    ip         TEXT
+);
+
+CREATE INDEX IF NOT EXISTS idx_audit_at     ON audit_log (at DESC);
+CREATE INDEX IF NOT EXISTS idx_audit_actor  ON audit_log (actor, at DESC);
+CREATE INDEX IF NOT EXISTS idx_audit_action ON audit_log (action, at DESC);

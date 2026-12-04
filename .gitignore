@@ -13,3 +13,5 @@ events/events.jsonl
 events/*.db
 events/*.db-wal
 events/*.db-shm
+# session signing key
+events/secret_key
