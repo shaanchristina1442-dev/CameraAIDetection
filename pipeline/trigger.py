@@ -26,6 +26,7 @@ from dataclasses import dataclass, field
 from ultralytics import YOLO
 
 from . import config
+from . import zones as zonelib
 
 
 @dataclass
@@ -92,14 +93,31 @@ class TriggerEngine:
         gray = cv2.cvtColor(small, cv2.COLOR_BGR2GRAY)
         return cv2.GaussianBlur(gray, (5, 5), 0)
 
-    def _motion_energy(self, prev_gray, gray):
-        """Fraction of pixels (0-1) that changed noticeably since the last checked frame."""
+    def _motion_energy(self, prev_gray, gray, mask=None):
+        """
+        Fraction of pixels (0-1) that changed noticeably since the last frame.
+
+        A zone mask removes motion outside the zone from the count, but the
+        total stays the WHOLE frame. Dividing by the watched area instead was
+        tried and measured: it makes a smaller zone more sensitive, because
+        the same small movement is a larger share of a smaller area. On real
+        footage that added an event rather than removing one, at a peak motion
+        of 0.031 against a 0.02 threshold.
+
+        Drawing a zone has to mean "ignore what happens over there", so it can
+        only ever make the trigger quieter. If a zone is small enough that
+        real activity no longer reaches MOTION_THRESHOLD, lower the threshold
+        - do not make the measurement scale with the zone.
+        """
         if prev_gray is None:
             return 0.0
         diff = cv2.absdiff(prev_gray, gray)
-        return float(np.count_nonzero(diff > config.MOTION_PIXEL_DELTA) / diff.size)
+        moved = diff > config.MOTION_PIXEL_DELTA
+        if mask is not None:
+            moved = moved & (mask > 0)
+        return float(np.count_nonzero(moved) / diff.size)
 
-    def scan_video(self, video_path: str) -> list[TriggerEvent]:
+    def scan_video(self, video_path: str, camera_id: str = None) -> list[TriggerEvent]:
         """Scan a whole file. A loop over StreamingTrigger - no logic of its own."""
         cap = cv2.VideoCapture(video_path)
         if not cap.isOpened():
@@ -108,7 +126,7 @@ class TriggerEngine:
         fps = cap.get(cv2.CAP_PROP_FPS) or 30.0
         total_frames = int(cap.get(cv2.CAP_PROP_FRAME_COUNT)) or 0
         frame_skip = max(1, config.FRAME_SKIP)
-        stream = StreamingTrigger(self, fps)
+        stream = StreamingTrigger(self, fps, camera_id=camera_id)
 
         events, frame_no = [], -1
         while True:
@@ -142,11 +160,16 @@ class StreamingTrigger:
     """
 
     def __init__(self, engine: TriggerEngine, fps: float,
-                 camera_id: str = None, source_name: str = None):
+                 camera_id: str = None, source_name: str = None,
+                 zone_set=None):
         self.engine = engine
         self.fps = fps or 30.0
         self.camera_id = camera_id
         self.source_name = source_name
+        # a camera with no zones watches the whole frame: a zone nobody drew
+        # must never silently hide an incident
+        self.zones = zone_set if zone_set is not None else zonelib.for_camera(camera_id)
+        self.skipped_outside_zone = 0
 
         self.max_gap_frames = int(config.MIN_SECONDS_BETWEEN_EVENTS * self.fps)
         self.min_event_frames = int(config.MIN_EVENT_SECONDS * self.fps)
@@ -170,7 +193,11 @@ class StreamingTrigger:
 
     def feed(self, frame_no: int, frame) -> TriggerEvent | None:
         gray = self.engine._prep_gray(frame)
-        motion = self.engine._motion_energy(self._prev_gray, gray)
+        # motion is measured only inside the zones; it runs on every frame, so
+        # a television or a street outside the window would otherwise keep
+        # waking the expensive half of the trigger
+        motion = self.engine._motion_energy(self._prev_gray, gray,
+                                            self.zones.mask(gray.shape))
         self._prev_gray = gray
 
         # YOLO is the slow part. With no event open and nothing moving, nothing
@@ -181,6 +208,10 @@ class StreamingTrigger:
 
         detections = self.engine._detect_objects(frame)
         people = [d for d in detections if d["class_name"] == "person"]
+        if self.zones:
+            kept = self.zones.filter_people(people, frame.shape)
+            self.skipped_outside_zone += len(people) - len(kept)
+            people = kept
         person_count = len(people)
         boxes = [d["bbox"] for d in people]
         ids = {d["track_id"] for d in people if d["track_id"] is not None}

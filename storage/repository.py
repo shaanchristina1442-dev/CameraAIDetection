@@ -388,3 +388,55 @@ def frame_paths_for(event_ids: list[str]) -> list[str]:
     with db.session() as conn:
         return [r["path"] for r in conn.execute(
             f"SELECT path FROM event_frames WHERE event_id IN ({marks})", event_ids)]
+
+
+# ------------------------------------------------------------------ zones
+#
+# Task Q. A camera with no zones watches everything, which is the right
+# default: a zone that nobody drew should never silently hide an incident.
+
+def create_zone(camera_id: str, name: str, polygon: list,
+                kind: str = "include") -> str:
+    if kind not in ("include", "exclude"):
+        raise ValueError("kind must be 'include' or 'exclude'")
+    pts = [(float(x), float(y)) for x, y in polygon]
+    if len(pts) < 3:
+        raise ValueError("a zone needs at least 3 points")
+    if any(not (0.0 <= v <= 1.0) for p in pts for v in p):
+        raise ValueError("points are normalised: every value must be between 0 and 1")
+    zone_id = _uuid.uuid4().hex[:12]
+    with db.session() as conn:
+        conn.execute(
+            "INSERT INTO zones (id, camera_id, name, kind, polygon, created_at) "
+            "VALUES (?,?,?,?,?,?)",
+            (zone_id, camera_id, name, kind, json.dumps(pts), _now()))
+    return zone_id
+
+
+def list_zones(camera_id: str = None, enabled_only: bool = False) -> list[dict]:
+    sql, params = "SELECT * FROM zones", []
+    where = []
+    if camera_id:
+        where.append("camera_id = ?"); params.append(camera_id)
+    if enabled_only:
+        where.append("enabled = 1")
+    if where:
+        sql += " WHERE " + " AND ".join(where)
+    sql += " ORDER BY kind, name"
+    with db.session() as conn:
+        rows = [dict(r) for r in conn.execute(sql, params)]
+    for r in rows:
+        r["polygon"] = json.loads(r["polygon"])
+        r["enabled"] = bool(r["enabled"])
+    return rows
+
+
+def set_zone_enabled(zone_id: str, enabled: bool) -> None:
+    with db.session() as conn:
+        conn.execute("UPDATE zones SET enabled = ? WHERE id = ?",
+                     (1 if enabled else 0, zone_id))
+
+
+def delete_zone(zone_id: str) -> bool:
+    with db.session() as conn:
+        return conn.execute("DELETE FROM zones WHERE id = ?", (zone_id,)).rowcount > 0
